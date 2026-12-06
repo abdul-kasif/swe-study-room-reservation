@@ -157,7 +157,13 @@ export function MyReservationsList({
                 <DoorOpen className="h-3.5 w-3.5" />
                 Room
               </Label>
-              <Select value={roomFilter} onValueChange={setRoomFilter}>
+
+              <Select
+                value={roomFilter}
+                onValueChange={(value) => {
+                  if (value !== null) setRoomFilter(value);
+                }}
+              >
                 <SelectTrigger id="filter-room" className="w-full">
                   <SelectValue>{selectedRoomLabel}</SelectValue>
                 </SelectTrigger>

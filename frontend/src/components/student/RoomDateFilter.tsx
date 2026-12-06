@@ -37,7 +37,13 @@ export function RoomDateFilter({
           <DoorOpen className="h-4 w-4 text-muted-foreground" />
           Study Room
         </Label>
-        <Select value={selectedResourceId} onValueChange={onResourceChange}>
+
+        <Select
+          value={selectedResourceId}
+          onValueChange={(value) => {
+            if (value !== null) onResourceChange(value);
+          }}
+        >
           <SelectTrigger id="room-select" className="w-full">
             <SelectValue placeholder="Select a study room" />
           </SelectTrigger>
