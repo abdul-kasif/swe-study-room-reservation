@@ -6,7 +6,7 @@
   "scripts": {
     "db:generate": "drizzle-kit generate",
     "db:push": "drizzle-kit push",
-    "db:seed": "tsx --env-file=../.env src/db/seed.ts",
+    "db:seed": "tsx src/db/seed.ts",
     "test": "npx vitest run",
     "test:watch": "vitest"
   },
