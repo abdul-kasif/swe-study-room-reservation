@@ -1,4 +1,3 @@
-import "dotenv/config";
 import { db } from "./index";
 import bcrypt from "bcryptjs";
 import { resources, users } from "./schema";

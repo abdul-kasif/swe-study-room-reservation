@@ -1,0 +1,1 @@
+ALTER TABLE "reservations" ADD COLUMN "submitted_at" timestamp;

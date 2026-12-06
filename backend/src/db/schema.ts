@@ -22,6 +22,7 @@ export const reservations = pgTable("reservations", {
   startTime: timestamp("start_time", { mode: "date" }).notNull(),
   endTime: timestamp("end_time", { mode: "date" }).notNull(),
   state: varchar("state", { length: 50 }).default("DRAFT").notNull(),
+  submittedAt: timestamp("submitted_at", { mode: "date" }),
 });
 
 export const users = pgTable("users", {
