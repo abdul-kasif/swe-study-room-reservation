@@ -5,12 +5,15 @@ import {
 } from "../../core/errors";
 
 export class ReservationDomain {
+  public static readonly APPROVAL_TTL_MS = 30 * 60 * 1000; // 30 minutes
+
   constructor(
     public readonly id: number,
     public readonly resourceId: string,
     public readonly startTime: Date,
     public readonly endTime: Date,
     public state: string,
+    public readonly submittedAt: Date | null = null,
   ) {}
 
   public ensureCanCancel(now: Date): void {
@@ -45,8 +48,17 @@ export class ReservationDomain {
     }
   }
 
-  public isExpired(now: Date): boolean {
-    return now >= this.startTime;
+  public isExpired(
+    now: Date,
+    approvalTtlMs: number = ReservationDomain.APPROVAL_TTL_MS,
+  ): boolean {
+    if (now >= this.startTime) {
+      return true;
+    }
+    if (this.submittedAt !== null) {
+      return now.getTime() >= this.submittedAt.getTime() + approvalTtlMs;
+    }
+    return false;
   }
 
   public markExpired(): void {

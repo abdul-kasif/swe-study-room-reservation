@@ -69,7 +69,10 @@ export class ReservationController {
     try {
       const { id } = ConfirmReservationParamsSchema.parse(req.params);
 
-      const updatedReservation = await this.service.confirmReservation(id);
+      const updatedReservation = await this.service.confirmReservation(id, {
+        userId: req.user!.sub,
+        role: req.user!.role,
+      });
 
       res.status(200).json({
         id: updatedReservation.id,
@@ -87,7 +90,10 @@ export class ReservationController {
   ): Promise<void> => {
     try {
       const { id } = ConfirmReservationParamsSchema.parse(req.params);
-      const cancelled = await this.service.cancelReservation(id);
+      const cancelled = await this.service.cancelReservation(id, {
+        userId: req.user!.sub,
+        role: req.user!.role,
+      });
 
       res.status(200).json({
         id: cancelled.id,

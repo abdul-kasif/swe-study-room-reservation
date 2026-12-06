@@ -64,7 +64,7 @@ export class UserAlreadyExistsError extends DomainError {
 // Centralized Express Error Handler
 export const errorHandler = (
   err: Error,
-  _req: Request,
+  req: Request,
   res: Response,
   _next: NextFunction,
 ): void => {
@@ -78,7 +78,23 @@ export const errorHandler = (
     return;
   }
 
-  console.error("[Unhandled Error]:", err);
+  const pgCode =
+    typeof (err as { code?: unknown }).code === "string"
+      ? (err as { code: string }).code
+      : undefined;
+
+  console.error(
+    JSON.stringify({
+      timestamp: new Date().toISOString(),
+      level: "ERROR",
+      component: "ReservationAPI",
+      operation: `${req.method} ${req.originalUrl}`,
+      failureType: err.name || "UnhandledError",
+      ...(pgCode ? { dbCode: pgCode } : {}),
+      outcome: "HTTP 500 InternalServerError",
+    }),
+  );
+
   res
     .status(500)
     .json({ error: "InternalServerError", detail: "Internal server error" });

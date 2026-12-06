@@ -4,6 +4,7 @@ import { errorHandler } from "./core/errors";
 import { ReservationController } from "./modules/reservation/reservation.controller";
 import { ReservationService } from "./modules/reservation/reservation.service";
 import { ReservationRepository } from "./modules/reservation/reservation.repository";
+import { ConsoleNotificationAdapter } from "./modules/reservation/notification.port";
 import { AuthRepository } from "./modules/auth/auth.repository";
 import { AuthService } from "./modules/auth/auth.service";
 import { AuthController } from "./modules/auth/auth.controller";
@@ -30,7 +31,11 @@ authRouter.post("/register", authController.register);
 app.use("/api/auth", authRouter);
 
 const reservationRepo = new ReservationRepository();
-const reservationService = new ReservationService(reservationRepo);
+const notificationAdapter = new ConsoleNotificationAdapter();
+const reservationService = new ReservationService(
+  reservationRepo,
+  notificationAdapter,
+);
 const reservationController = new ReservationController(reservationService);
 
 // Reservation routes (all require a valid JWT)

@@ -1,6 +1,12 @@
-import { ReservationRepository } from "./reservation.repository";
 import { BookingPolicy, ReservationDomain } from "./reservation.domain";
 import {
+  ConsoleNotificationAdapter,
+  type NotificationPort,
+  type ReservationNotificationEvent,
+} from "./notification.port";
+import type { ReservationRepositoryPort } from "./reservation.port";
+import {
+  ForbiddenError,
   ReservationNotFoundError,
   InvalidStateTransitionError,
   ReservationConflictError,
@@ -12,13 +18,58 @@ import type {
   ListReservationsQuery,
 } from "./reservation.schema";
 
+export interface ReservationActor {
+  userId: string;
+  role: "STUDENT" | "ADMIN";
+}
+
+export function getApprovalTtlMs(): number {
+  const raw = Number(process.env.APPROVAL_TTL_MINUTES);
+  const minutes = Number.isFinite(raw) && raw > 0 ? raw : 30;
+  return minutes * 60 * 1000;
+}
+
 export class ReservationService {
-  constructor(private readonly repository: ReservationRepository) {}
+  constructor(
+    private readonly repository: ReservationRepositoryPort,
+    private readonly notifications: NotificationPort = new ConsoleNotificationAdapter(),
+    private readonly approvalTtlMs: number = getApprovalTtlMs(),
+  ) {}
+
+  private ensureOwnership(
+    recordUserId: string,
+    actor?: ReservationActor,
+  ): void {
+    if (actor && actor.role === "STUDENT" && recordUserId !== actor.userId) {
+      throw new ForbiddenError(
+        "Forbidden: You can only modify your own reservations",
+      );
+    }
+  }
+
+  private async notifyBestEffort(
+    event: ReservationNotificationEvent,
+  ): Promise<void> {
+    try {
+      await this.notifications.notifyReservationUpdated(event);
+    } catch (err) {
+      console.error(
+        JSON.stringify({
+          timestamp: new Date().toISOString(),
+          level: "WARN",
+          component: "NotificationAdapter",
+          operation: "notifyReservationUpdated",
+          reservationId: event.reservationId,
+          failureType: err instanceof Error ? err.name : "NotificationError",
+          outcome: "Notification failed; committed reservation preserved",
+        }),
+      );
+    }
+  }
 
   async createReservation(
     dto: CreateReservationBody & { userId: string },
   ): Promise<ReservationDomain> {
-    // 1. Verify resource exists and is active
     const resource = await this.repository.getResourceById(dto.resourceId);
     if (!resource || !resource.isActive) {
       throw new ResourceNotFoundError(
@@ -26,13 +77,11 @@ export class ReservationService {
       );
     }
 
-    // 2. Compute UTC day window for quota check
     const dayStart = new Date(dto.startTime);
     dayStart.setUTCHours(0, 0, 0, 0);
     const dayEnd = new Date(dayStart);
     dayEnd.setUTCDate(dayEnd.getUTCDate() + 1);
 
-    // 3. Enforce pure domain policy
     const activeBookings = await this.repository.getActiveForUserOnDay(
       dto.userId,
       dayStart,
@@ -44,7 +93,6 @@ export class ReservationService {
       dto.endTime,
     );
 
-    // 4. Persist as DRAFT
     const created = await this.repository.create({
       resourceId: dto.resourceId,
       userId: dto.userId,
@@ -59,16 +107,27 @@ export class ReservationService {
       created.startTime,
       created.endTime,
       created.state,
+      created.submittedAt ?? null,
     );
   }
 
   async confirmReservation(
     reservationId: number,
+    actor?: ReservationActor,
     now: Date = new Date(),
   ): Promise<ReservationDomain> {
     const record = await this.repository.getById(reservationId);
     if (!record) {
       throw new ReservationNotFoundError("Reservation not found");
+    }
+
+    this.ensureOwnership(record.userId, actor);
+
+    const resource = await this.repository.getResourceById(record.resourceId);
+    if (!resource || !resource.isActive) {
+      throw new ResourceNotFoundError(
+        `Resource '${record.resourceId}' does not exist or is inactive`,
+      );
     }
 
     const reservation = new ReservationDomain(
@@ -77,6 +136,7 @@ export class ReservationService {
       record.startTime,
       record.endTime,
       record.state,
+      record.submittedAt ?? null,
     );
 
     reservation.ensureCanConfirm(now);
@@ -93,11 +153,15 @@ export class ReservationService {
 
     reservation.confirm(hasConflict, requiresApproval);
 
+    const submittedAt =
+      reservation.state === "PENDING_APPROVAL" ? now : undefined;
+
     const applied = await this.repository.tryTransition(
       reservation.id,
       "DRAFT",
       reservation.state,
       true,
+      submittedAt,
     );
 
     if (!applied) {
@@ -111,6 +175,15 @@ export class ReservationService {
         "Conflict: Resource was already booked by another user",
       );
     }
+
+    await this.notifyBestEffort({
+      reservationId: reservation.id,
+      resourceId: reservation.resourceId,
+      userId: record.userId,
+      state: reservation.state,
+      startTime: reservation.startTime,
+      endTime: reservation.endTime,
+    });
 
     return reservation;
   }
@@ -132,6 +205,7 @@ export class ReservationService {
       record.startTime,
       record.endTime,
       record.state,
+      record.submittedAt ?? null,
     );
 
     reservation.ensureCanProcessApproval();
@@ -144,10 +218,18 @@ export class ReservationService {
         reservation.state,
         false,
       );
+      await this.notifyBestEffort({
+        reservationId: reservation.id,
+        resourceId: reservation.resourceId,
+        userId: record.userId,
+        state: reservation.state,
+        startTime: reservation.startTime,
+        endTime: reservation.endTime,
+      });
       return reservation;
     }
 
-    if (reservation.isExpired(now)) {
+    if (reservation.isExpired(now, this.approvalTtlMs)) {
       reservation.markExpired();
       await this.repository.tryTransition(
         reservation.id,
@@ -156,7 +238,7 @@ export class ReservationService {
         false,
       );
       throw new InvalidStateTransitionError(
-        "Approval expired: Start time has already passed; state set to CANCELLED",
+        "Approval expired: Approval deadline or start time has passed; state set to CANCELLED",
       );
     }
 
@@ -188,11 +270,21 @@ export class ReservationService {
       );
     }
 
+    await this.notifyBestEffort({
+      reservationId: reservation.id,
+      resourceId: reservation.resourceId,
+      userId: record.userId,
+      state: reservation.state,
+      startTime: reservation.startTime,
+      endTime: reservation.endTime,
+    });
+
     return reservation;
   }
 
   async cancelReservation(
     reservationId: number,
+    actor?: ReservationActor,
     now: Date = new Date(),
   ): Promise<ReservationDomain> {
     const record = await this.repository.getById(reservationId);
@@ -200,12 +292,15 @@ export class ReservationService {
       throw new ReservationNotFoundError("Reservation not found");
     }
 
+    this.ensureOwnership(record.userId, actor);
+
     const reservation = new ReservationDomain(
       record.id,
       record.resourceId,
       record.startTime,
       record.endTime,
       record.state,
+      record.submittedAt ?? null,
     );
 
     const previousState = reservation.state;
@@ -218,13 +313,13 @@ export class ReservationService {
       reservation.id,
       previousState,
       "CANCELLED",
-      false, // No overlap check needed when cancelling
+      false,
     );
 
     if (!applied) {
       const current = await this.repository.getById(reservation.id);
       if (current?.state === "CANCELLED") {
-        return reservation; // Another request already cancelled it
+        return reservation;
       }
       throw new InvalidStateTransitionError(
         "Reservation state changed concurrently; please retry",
@@ -244,7 +339,6 @@ export class ReservationService {
       );
     }
 
-    // 2. Check for any overlapping CONFIRMED reservation
     const hasOverlap = await this.repository.hasConfirmedOverlap(
       dto.resourceId,
       dto.startTime,
@@ -277,7 +371,7 @@ export class ReservationService {
   }
 
   async cleanupExpiredReservations(now: Date = new Date()): Promise<number> {
-    return this.repository.cleanupExpired(now);
+    return this.repository.cleanupExpired(now, this.approvalTtlMs);
   }
 
   async listResources() {

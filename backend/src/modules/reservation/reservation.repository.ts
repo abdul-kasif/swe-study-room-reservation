@@ -1,4 +1,18 @@
-import { eq, and, sql, gte, lt, ne, asc, desc, gt } from "drizzle-orm";
+import {
+  eq,
+  and,
+  or,
+  sql,
+  gte,
+  lt,
+  lte,
+  ne,
+  asc,
+  desc,
+  gt,
+  inArray,
+  isNotNull,
+} from "drizzle-orm";
 import { db } from "../../db";
 import {
   reservations,
@@ -7,8 +21,10 @@ import {
   type Reservation,
   type Resource,
 } from "../../db/schema";
+import { ReservationDomain } from "./reservation.domain";
+import type { ReservationRepositoryPort } from "./reservation.port";
 
-export class ReservationRepository {
+export class ReservationRepository implements ReservationRepositoryPort {
   async getById(id: number): Promise<Reservation | undefined> {
     const result = await db
       .select()
@@ -53,12 +69,12 @@ export class ReservationRepository {
     const conditions = [
       eq(reservations.resourceId, resourceId),
       eq(reservations.state, "CONFIRMED"),
-      sql`${reservations.startTime} < ${endTime}`,
-      sql`${reservations.endTime} > ${startTime}`,
+      lt(reservations.startTime, endTime),
+      gt(reservations.endTime, startTime),
     ];
 
     if (excludeId !== undefined) {
-      conditions.push(sql`${reservations.id} != ${excludeId}`);
+      conditions.push(ne(reservations.id, excludeId));
     }
 
     const result = await db
@@ -134,37 +150,62 @@ export class ReservationRepository {
     expectedState: string,
     newState: string,
     enforceNoOverlap: boolean,
+    submittedAt?: Date | null | undefined,
   ): Promise<boolean> {
-    const overlapGuard = enforceNoOverlap
-      ? sql`AND NOT EXISTS (
-          SELECT 1 FROM ${reservations} o
-          WHERE o.resource_id = ${reservations.resourceId}
-            AND o.state = 'CONFIRMED'
-            AND o.id != ${reservations.id}
-            AND o.start_time < ${reservations.endTime}
-            AND o.end_time > ${reservations.startTime}
-        )`
-      : sql``;
+    const conditions = [
+      eq(reservations.id, reservationId),
+      eq(reservations.state, expectedState),
+    ];
 
-    const result = await db.execute(sql`
-      UPDATE ${reservations}
-      SET state = ${newState}
-      WHERE id = ${reservationId}
-        AND state = ${expectedState}
-        ${overlapGuard}
-    `);
+    if (enforceNoOverlap) {
+      conditions.push(sql`NOT EXISTS (
+        SELECT 1 FROM ${reservations} o
+        WHERE o.resource_id = ${reservations.resourceId}
+          AND o.state = 'CONFIRMED'
+          AND o.id != ${reservations.id}
+          AND o.start_time < ${reservations.endTime}
+          AND o.end_time > ${reservations.startTime}
+      )`);
+    }
 
-    return result.rowCount === 1;
+    const patch: Partial<NewReservation> = { state: newState };
+    if (submittedAt !== undefined) {
+      patch.submittedAt = submittedAt;
+    }
+
+    const updated = await db
+      .update(reservations)
+      .set(patch)
+      .where(and(...conditions))
+      .returning({ id: reservations.id });
+
+    return updated.length === 1;
   }
 
-  async cleanupExpired(now: Date): Promise<number> {
-    const result = await db.execute(sql`
-      UPDATE ${reservations}
-      SET state = 'CANCELLED'
-      WHERE state IN ('DRAFT', 'PENDING_APPROVAL')
-        AND start_time <= ${now}
-    `);
+  async cleanupExpired(
+    now: Date,
+    approvalTtlMs: number = ReservationDomain.APPROVAL_TTL_MS,
+  ): Promise<number> {
+    const approvalCutoff = new Date(now.getTime() - approvalTtlMs);
 
-    return result.rowCount ?? 0;
+    const updated = await db
+      .update(reservations)
+      .set({ state: "CANCELLED" })
+      .where(
+        or(
+          and(
+            inArray(reservations.state, ["DRAFT", "PENDING_APPROVAL"]),
+            lte(reservations.startTime, now),
+          ),
+          and(
+            eq(reservations.state, "PENDING_APPROVAL"),
+            isNotNull(reservations.submittedAt),
+            lte(reservations.submittedAt, approvalCutoff),
+          ),
+        ),
+      )
+      .returning({ id: reservations.id });
+
+    return updated.length;
   }
 }
