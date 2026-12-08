@@ -19,4 +19,23 @@ const pool = new Pool({
   connectionTimeoutMillis: 2000,
 });
 
+pool.on("error", (err) => {
+  const pgCode =
+    typeof (err as { code?: unknown }).code === "string"
+      ? (err as { code: string }).code
+      : undefined;
+
+  console.error(
+    JSON.stringify({
+      timestamp: new Date().toISOString(),
+      level: "ERROR",
+      component: "PostgresPool",
+      operation: "idle_client",
+      failureType: err.name || "PoolError",
+      ...(pgCode ? { dbCode: pgCode } : {}),
+      outcome: "Idle DB connection dropped; pool will reconnect on next query",
+    }),
+  );
+});
+
 export const db = drizzle(pool, { schema });
